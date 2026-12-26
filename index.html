@@ -49,7 +49,7 @@ async function login(){
   const cid=store.get(CID),ver=b64(crypto.getRandomValues(new Uint8Array(48))),state=b64(crypto.getRandomValues(new Uint8Array(12)));
   store.set(VER,{ver,state});
   const ch=b64(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(ver)));
-  location.href="https://accounts.spotify.com/authorize?"+new URLSearchParams({client_id:cid,response_type:"code",redirect_uri:redirect,state,code_challenge_method:"S256",code_challenge:ch,scope:"playlist-read-private playlist-read-collaborative user-read-playback-state user-modify-playback-state"});
+  location.href="https://accounts.spotify.com/authorize?"+new URLSearchParams({client_id:cid,response_type:"code",redirect_uri:redirect,state,code_challenge_method:"S256",code_challenge:ch,show_dialog:"true",scope:"playlist-read-private playlist-read-collaborative user-read-playback-state user-modify-playback-state"});
 }
 async function token(body){
   const r=await fetch("https://accounts.spotify.com/api/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:store.get(CID),...body})});
@@ -103,7 +103,7 @@ function setup(){
   const app=$("app");app.className="";app.replaceChildren();
   if(!store.get(TK))return connect(app);
   const inp=el("input",{id:"link",placeholder:"재생목록 링크 붙여넣기"});
-  app.append(el("div",{className:"card"},el("p",{className:"m",textContent:"스포티파이에서 재생목록 → 공유 → 링크 복사"}),inp,el("div",{className:"row"},btn("곡 불러오기",load,"p"))));
+  app.append(el("div",{className:"card"},el("p",{className:"m",textContent:"스포티파이에서 재생목록 → 공유 → 링크 복사"}),inp,el("div",{className:"row"},btn("곡 불러오기",load,"p")),el("div",{className:"row"},btn("로그아웃 · Client ID 바꾸기",()=>{store.del(TK);store.del(VER);draft=null;say("");setup()}))));
   if(!draft)return;
   const list=el("div",{className:"card"},el("h2",{textContent:draft.length+"곡 · 시드 "+draft.filter(t=>t.seed).length+"곡"}),el("p",{className:"m",textContent:"체크 = 시드(예선 면제, 서로 4강 전엔 안 만남)"}));
   draft.slice().sort((a,b)=>b.seed-a.seed).forEach(t=>{
