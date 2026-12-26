@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>노래 토너먼트</title>
+<style>
+:root{--bg:#f6f5f1;--card:#fff;--tx:#191a18;--mut:#6b6d68;--line:#dddcd5;--ac:#14823f;--on:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#111210;--card:#1b1d1a;--tx:#eeeee9;--mut:#9a9c96;--line:#30322e;--ac:#3ecf72;--on:#08200f}}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.45 system-ui,sans-serif}
+main{max-width:520px;margin:0 auto;padding:16px}
+button,input{font:inherit;color:inherit}
+button{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:10px 14px;cursor:pointer}
+button.p{background:var(--ac);border-color:var(--ac);color:var(--on);font-weight:700}
+button:disabled{opacity:.4;cursor:default}
+input,textarea{box-sizing:border-box;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--tx);padding:10px;width:100%}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:10px 0}
+.m{color:var(--mut);font-size:13px}
+.row{display:flex;gap:8px;margin-top:10px}.row>*{flex:1;min-width:0}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:17px;margin:2px 0}
+label.t{display:flex;gap:8px;padding:5px 0;border-bottom:1px solid var(--line)}label.t input{width:auto}
+progress{width:100%;accent-color:var(--ac)}
+#msg{color:#c2410c;min-height:1.4em}
+</style>
+</head>
+<body>
+<main>
+<h1>노래 토너먼트</h1>
+<div id="msg" role="status"></div>
+<div id="app" class="m">불러오는 중…</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let S=null,draft=null,busy=false,view="play";
+const SEEDS=["open your eyes","sugarcoat","sweat","매일밤"];
+const say=t=>$("msg").textContent=t||"";
+const el=(tag,props,...kids)=>{const e=document.createElement(tag);Object.assign(e,props||{});e.append(...kids.filter(k=>k!=null));return e};
+const btn=(text,fn,cls)=>el("button",{textContent:text,className:cls||"",onclick:fn});
+
+const fail=e=>say("오류: "+(e&&e.message||e));
+const KEY="songcup.s2",TK="songcup.token",CID="songcup.cid",VER="songcup.verifier";
+const redirect=location.origin+location.pathname;
+const store={get:k=>{try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}},set:(k,v)=>localStorage.setItem(k,JSON.stringify(v)),del:k=>localStorage.removeItem(k)};
+function save(){try{store.set(KEY,S)}catch(e){say("저장 실패! 기록 탭에서 CSV 복사해둬")}}
+
+/* login (PKCE, no client secret) */
+const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+async function login(){
+  const cid=store.get(CID),ver=b64(crypto.getRandomValues(new Uint8Array(48))),state=b64(crypto.getRandomValues(new Uint8Array(12)));
+  store.set(VER,{ver,state});
+  const ch=b64(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(ver)));
+  location.href="https://accounts.spotify.com/authorize?"+new URLSearchParams({client_id:cid,response_type:"code",redirect_uri:redirect,state,code_challenge_method:"S256",code_challenge:ch,scope:"playlist-read-private playlist-read-collaborative user-read-playback-state user-modify-playback-state"});
+}
+async function token(body){
+  const r=await fetch("https://accounts.spotify.com/api/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:store.get(CID),...body})});
+  const j=await r.json();
+  if(!r.ok){store.del(TK);throw new Error("로그인 만료/실패: "+(j.error_description||j.error)+" (새로고침)")}
+  const old=store.get(TK)||{};
+  store.set(TK,{a:j.access_token,r:j.refresh_token||old.r,x:Date.now()+(j.expires_in-60)*1000});
+}
+async function api(path,opt={}){
+  let t=store.get(TK);
+  if(!t)throw new Error("로그인이 필요해");
+  if(Date.now()>t.x){await token({grant_type:"refresh_token",refresh_token:t.r});t=store.get(TK)}
+  const r=await fetch("https://api.spotify.com/v1"+path,{...opt,headers:{Authorization:"Bearer "+t.a,"Content-Type":"application/json"}});
+  const text=await r.text();let j=null;try{j=JSON.parse(text)}catch(e){}
+  if(!r.ok){const e=new Error(r.status+" "+(j?.error?.message||text));e.status=r.status;throw e}
+  return j;
+}
+
+/* bracket */
+function shuffle(a){for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
+function makeSlots(n,seeds){
+  let P=1;while(P*2<=n)P*=2;
+  const slots=Array.from({length:P},()=>[]);
+  const step=Math.max(1,Math.floor(P/Math.max(1,seeds.length)));
+  const fixed=new Set();
+  seeds.forEach((s,k)=>{const i=(k*step)%P;slots[i]=[s];fixed.add(i)});
+  const free=shuffle([...slots.keys()].filter(i=>!fixed.has(i)));
+  const rest=shuffle([...Array(n).keys()].filter(i=>!seeds.includes(i)));
+  free.forEach(i=>slots[i].push(rest.pop()));
+  const extra=shuffle([...free]).concat(shuffle([...fixed]));
+  extra.slice(0,n-P).forEach(i=>slots[i].push(rest.pop()));
+  return slots;
+}
+const P=()=>S.slots.length;
+function winner(r,i){
+  if(r===0)return S.slots[i].length===1?S.slots[i][0]:S.res["0-"+i]?.w;
+  return S.res[r+"-"+i]?.w;
+}
+function players(r,i){return r===0?S.slots[i]:[winner(r-1,2*i),winner(r-1,2*i+1)]}
+function allMatches(){
+  const out=[];
+  S.slots.forEach((s,i)=>{if(s.length===2)out.push([0,i])});
+  for(let r=1,c=P()/2;c>=1;r++,c/=2)for(let i=0;i<c;i++)out.push([r,i]);
+  return out;
+}
+const current=()=>allMatches().find(([r,i])=>!S.res[r+"-"+i]);
+const roundName=r=>r===0?"예선":(P()>>(r-1))===2?"결승":(P()>>(r-1))+"강";
+
+/* setup */
+function setup(){
+  const app=$("app");app.className="";app.replaceChildren();
+  if(!store.get(TK))return connect(app);
+  const inp=el("input",{id:"link",placeholder:"재생목록 링크 붙여넣기"});
+  app.append(el("div",{className:"card"},el("p",{className:"m",textContent:"스포티파이에서 재생목록 → 공유 → 링크 복사"}),inp,el("div",{className:"row"},btn("곡 불러오기",load,"p"))));
+  if(!draft)return;
+  const list=el("div",{className:"card"},el("h2",{textContent:draft.length+"곡 · 시드 "+draft.filter(t=>t.seed).length+"곡"}),el("p",{className:"m",textContent:"체크 = 시드(예선 면제, 서로 4강 전엔 안 만남)"}));
+  draft.slice().sort((a,b)=>b.seed-a.seed).forEach(t=>{
+    const c=el("input",{type:"checkbox",checked:t.seed,onchange:()=>{t.seed=c.checked;setup()}});
+    list.append(el("label",{className:"t"},c,el("span",{textContent:t.n+" · "+t.a})));
+  });
+  app.append(el("div",{className:"row"},btn("대진 뽑고 시작",start,"p")),list);
+}
+function connect(app){
+  const inp=el("input",{placeholder:"Client ID",value:store.get(CID)||""});
+  app.append(el("div",{className:"card"},
+    el("p",{className:"m",textContent:"스포티파이 개발자 대시보드의 Redirect URI에 아래 주소를 그대로 등록해."}),
+    el("input",{readOnly:true,value:redirect}),
+    el("p",{className:"m",textContent:"그 앱의 Client ID를 붙여넣어. Client Secret은 넣지 마."}),inp,
+    el("div",{className:"row"},btn("스포티파이 로그인",()=>{if(!inp.value.trim())return say("Client ID가 비었어");store.set(CID,inp.value.trim());login().catch(fail)},"p"))));
+}
+async function load(){
+  if(busy)return;
+  const m=$("link").value.match(/playlist[\/:]([A-Za-z0-9]+)/);
+  if(!m)return say("재생목록 링크가 아닌데?");
+  busy=true;say("불러오는 중…");
+  try{
+    const seen=new Map();let offset=0,total=0,skipped=0,dup=0;
+    do{
+      const p=await api("/playlists/"+m[1]+"/items?limit=50&offset="+offset);
+      total=p.total;
+      p.items.forEach(x=>{
+        const e=x.item||x.track;
+        if(!e||!e.uri||!e.uri.startsWith("spotify:track:")){skipped++;return}
+        if(seen.has(e.uri)){dup++;return}
+        const n=e.name||"?";
+        seen.set(e.uri,{u:e.uri,n,a:(e.artists||[]).map(c=>c.name).join(", "),d:e.duration_ms||0,seed:SEEDS.some(q=>n.toLowerCase()===q||n.toLowerCase().startsWith(q+" ("))});
+      });
+      offset+=p.items.length;
+      if(!p.items.length||!p.next)break;
+      say(seen.size+"곡 불러옴…");
+    }while(true);
+    draft=[...seen.values()];
+    say("재생목록 "+total+"곡 중 "+draft.length+"곡 불러옴 (중복 "+dup+", 제외 "+skipped+")");
+    setup();
+  }catch(e){fail(e)}
+  busy=false;
+}
+function start(){
+  if(!draft||draft.length<2)return;
+  const seeds=draft.map((t,i)=>t.seed?i:-1).filter(i=>i>=0);
+  let P2=1;while(P2*2<=draft.length)P2*=2;
+  if(seeds.length>P2/2)return say("시드가 너무 많아");
+  S={tracks:draft.map(({u,n,a,d})=>({u,n,a,d})),seeds,slots:makeSlots(draft.length,seeds),res:{},heard:{},drop:[]};
+  save();render();
+}
+
+async function play(idx){
+  if(busy)return;busy=true;say("재생 요청 중…");
+  const t=S.tracks[idx],body=JSON.stringify({uris:[t.u]});
+  try{
+    try{await api("/me/player/play",{method:"PUT",body})}
+    catch(e){
+      if(e.status!==404)throw e;
+      const d=(await api("/me/player/devices")).devices.find(x=>!x.is_restricted);
+      if(!d)throw new Error("켜진 기기가 없어. 스포티파이 앱에서 아무 곡이나 잠깐 틀고 다시 눌러");
+      await api("/me/player/play?device_id="+d.id,{method:"PUT",body});
+    }
+    for(const k in S.heard)if(S.heard[k]!==true){if(Date.now()<S.heard[k])delete S.heard[k];else S.heard[k]=true}
+    if(S.heard[idx]!==true)S.heard[idx]=Date.now()+(t.d||180000);
+    say("");save();render();
+  }catch(e){say("재생 실패: "+e.message)}
+  busy=false;
+}
+/* push the unlock time back when the song was paused or rewound */
+async function sync(){
+  if(!S||document.hidden||!Object.values(S.heard).some(v=>v!==true&&v>Date.now()))return;
+  try{
+    const p=await api("/me/player");
+    for(const k in S.heard){
+      const t=S.tracks[k];
+      if(S.heard[k]!==true&&S.heard[k]>Date.now()&&p?.item?.uri===t.u&&p.progress_ms>0)S.heard[k]=Date.now()+t.d-p.progress_ms;
+    }
+    save();
+  }catch(e){}
+}
+setInterval(sync,10000);
+const done=i=>S.heard[i]===true||(S.heard[i]&&Date.now()>=S.heard[i]);
+const left=i=>{const s=Math.max(0,Math.ceil((S.heard[i]-Date.now())/1000));return Math.floor(s/60)+":"+String(s%60).padStart(2,"0")};
+
+function pick(key,w,l){
+  const sc=["s0","s1"].map(id=>{const v=$(id).value;return v===""?null:Math.min(70,Math.max(0,Number(v)))});
+  S.res[key]={w,l,s:sc,note:$("note").value.trim().slice(0,200),at:Date.now()};
+  S.heard={};say("");save();render();
+}
+function undo(){
+  const k=Object.keys(S.res).sort((a,b)=>S.res[b].at-S.res[a].at)[0];
+  if(!k)return say("취소할 게 없어");
+  delete S.res[k];S.heard={};save();render();
+}
+
+let inputs={},timers=[];
+function render(){
+  if(!S)return setup();
+  const app=$("app");app.className="";
+  ["s0","s1","note"].forEach(id=>{if($(id))inputs[id]=$(id).value});
+  app.replaceChildren();timers=[];
+  const all=allMatches(),n=Object.keys(S.res).length;
+  app.append(el("div",{className:"row"},btn("대결",()=>{view="play";render()},view==="play"?"p":""),btn("기록",()=>{view="log";render()},view==="log"?"p":"")));
+  app.append(el("p",{className:"m",textContent:n+" / "+all.length+"경기"}),el("progress",{max:all.length,value:n}));
+  if(view==="log")return log(app);
+  const cur=current();
+  if(!cur){
+    const w=S.tracks[winner(Math.log2(P()),0)];
+    app.append(el("div",{className:"card"},el("p",{textContent:"우승"}),el("h2",{textContent:w.n}),el("div",{className:"m",textContent:w.a})),btn("마지막 판정 취소",undo));
+    return;
+  }
+  const [r,i]=cur,key=r+"-"+i,ps=players(r,i);
+  if(S.cur!==key){inputs={};S.cur=key}
+  app.append(el("h2",{textContent:roundName(r)}));
+  const wins=[];
+  ps.forEach((idx,k)=>{
+    const t=S.tracks[idx];
+    const state=el("div",{className:"m"});
+    const score=el("input",{id:"s"+k,type:"number",min:0,max:70,placeholder:"점수/70 (선택)",value:inputs["s"+k]||""});
+    const pl=btn("▶ 재생",()=>play(idx));
+    const w=btn("이 곡 승",()=>pick(key,idx,ps[1-k]),"p");wins.push(w);
+    app.append(el("div",{className:"card"},el("h2",{textContent:(k?"B · ":"A · ")+t.n}),el("div",{className:"m",textContent:t.a+(S.seeds.includes(idx)?" · 시드":"")}),state,el("div",{className:"row"},pl,w),el("div",{className:"row"},score)));
+    timers.push(()=>{state.textContent=done(idx)?"✓ 다 들음":S.heard[idx]?"듣는 중, "+left(idx)+" 남음":"아직 안 들음"});
+  });
+  app.append(el("input",{id:"note",placeholder:"코멘트 (선택)",value:inputs.note||""}));
+  timers.push(()=>{const ok=ps.every(done);wins.forEach(w=>w.disabled=!ok)});
+  app.append(el("div",{className:"row"},btn("직전 판정 취소",undo),btn("재생 안 되면 잠금 풀기",()=>{ps.forEach(x=>S.heard[x]=true);render()})));
+  app.append(el("div",{className:"row"},btn("토너먼트 초기화",reset)));
+  timers.forEach(f=>f());
+}
+let armed=0;
+function reset(){
+  if(Date.now()-armed>4000){armed=Date.now();return say("기록이 다 지워져. 지우려면 4초 안에 한 번 더 눌러.")}
+  armed=0;S=null;draft=null;say("");store.del(KEY);setup();
+}
+function log(app){
+  const rows=Object.entries(S.res).sort((a,b)=>b[1].at-a[1].at);
+  // round of 32 = winners of the matches that cut 64 down to 32
+  const r32=Math.log2(P()/32);
+  if(r32>=0){
+    const c=[...Array(32).keys()].map(i=>winner(r32,i));
+    if(c.every(x=>x!==undefined)){
+      const card=el("div",{className:"card"},el("h2",{textContent:"top30 후보 "+(32-S.drop.length)+"곡"}),el("p",{className:"m",textContent:"32강 진출곡. 뺄 곡 2개를 체크해."}));
+      c.forEach(x=>{const b=el("input",{type:"checkbox",checked:S.drop.includes(x),onchange:()=>{S.drop=b.checked?[...S.drop,x]:S.drop.filter(y=>y!==x);save();render()}});card.append(el("label",{className:"t"},b,el("span",{textContent:S.tracks[x].n})))});
+      app.append(card);
+    }
+  }
+  const q=v=>'"'+String(v??"").replace(/^[=+\-@]/,"'$&").replace(/"/g,'""')+'"';
+  const csv=["라운드,승,패,A점수,B점수,코멘트"].concat(rows.slice().reverse().map(([k,v])=>[roundName(+k.split("-")[0]),S.tracks[v.w].n,S.tracks[v.l].n,v.s[0],v.s[1],v.note].map(q).join(","))).join("\n");
+  const area=el("textarea",{value:csv,rows:4,readOnly:true});
+  app.append(el("div",{className:"row"},btn("CSV 복사",()=>navigator.clipboard.writeText(csv).then(()=>say("복사됨")).catch(()=>{area.select();say("아래 칸을 길게 눌러 복사해")}))),area);
+  rows.forEach(([k,v])=>app.append(el("div",{className:"card"},el("div",{className:"m",textContent:roundName(+k.split("-")[0])}),el("div",{textContent:"승 "+S.tracks[v.w].n}),el("div",{className:"m",textContent:"패 "+S.tracks[v.l].n+(v.note?" · "+v.note:"")}))));
+}
+setInterval(()=>{if(S&&view==="play")timers.forEach(f=>f())},1000);
+
+(async()=>{
+  try{
+    const q=new URLSearchParams(location.search);
+    if(q.has("code")||q.has("error")){
+      const v=store.get(VER);
+      history.replaceState(null,"",redirect);
+      if(q.get("error"))throw new Error("로그인 거절: "+q.get("error"));
+      if(!v||v.state!==q.get("state"))throw new Error("로그인 확인 실패, 다시 로그인해");
+      await token({grant_type:"authorization_code",code:q.get("code"),redirect_uri:redirect,code_verifier:v.ver});
+    }
+    S=store.get(KEY);
+  }catch(e){fail(e)}
+  if(S&&store.get(TK))render();else setup();
+})();
+</script>
+</body>
+</html>
